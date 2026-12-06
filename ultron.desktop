@@ -1,0 +1,9 @@
+#!/usr/bin/env xdg-open
+[Desktop Entry]
+Name=ULTRON
+Comment=Personal Voice AI Assistant
+Exec=/home/animer/ULTRON/ultron
+Icon=/home/animer/ULTRON/public/icon-512.png
+Terminal=false
+Type=Application
+Categories=Utility;ArtificialIntelligence;

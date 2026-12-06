@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd /home/animer/ULTRON
+if [ ! -d ".next" ]; then
+  npm run build
+fi
+export ELECTRON_OZONE_PLATFORM_HINT="${ELECTRON_OZONE_PLATFORM_HINT:-auto}"
+exec ./node_modules/.bin/electron . "$@"

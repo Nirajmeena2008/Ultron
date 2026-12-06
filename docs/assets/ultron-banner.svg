@@ -1,0 +1,117 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 400" width="1200" height="400" role="img" aria-label="ULTRON Autonomous Voice and Desktop AI Banner">
+  <defs>
+    <radialGradient id="bgGlow" cx="28%" cy="50%" r="65%">
+      <stop offset="0%" stop-color="#2a0613" />
+      <stop offset="45%" stop-color="#0d0207" />
+      <stop offset="100%" stop-color="#040103" />
+    </radialGradient>
+    <radialGradient id="coreHalo" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#ff3046" stop-opacity="0.55" />
+      <stop offset="50%" stop-color="#ff4d8d" stop-opacity="0.18" />
+      <stop offset="100%" stop-color="#040103" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="coreOrb" cx="42%" cy="38%" r="60%">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="22%" stop-color="#ff85b3" />
+      <stop offset="58%" stop-color="#ff3046" />
+      <stop offset="100%" stop-color="#610519" />
+    </radialGradient>
+    <linearGradient id="titleGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="55%" stop-color="#ffe0ea" />
+      <stop offset="100%" stop-color="#ff4d8d" />
+    </linearGradient>
+    <linearGradient id="accentLine" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#ff3046" />
+      <stop offset="50%" stop-color="#ff4d8d" />
+      <stop offset="100%" stop-color="#00f0ff" />
+    </linearGradient>
+    <filter id="glow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="6" result="blur" />
+      <feMerge>
+        <feMergeNode in="blur" />
+        <feMergeNode in="SourceGraphic" />
+      </feMerge>
+    </filter>
+    <pattern id="hudGrid" width="36" height="36" patternUnits="userSpaceOnUse">
+      <path d="M 36 0 L 0 0 0 36" fill="none" stroke="#ff3046" stroke-opacity="0.08" stroke-width="1" />
+    </pattern>
+  </defs>
+
+  <!-- Background & Grid -->
+  <rect width="1200" height="400" rx="16" fill="url(#bgGlow)" />
+  <rect width="1200" height="400" rx="16" fill="url(#hudGrid)" />
+  <rect x="1.5" y="1.5" width="1197" height="397" rx="15" fill="none" stroke="#ff3046" stroke-opacity="0.35" stroke-width="1.5" />
+
+  <!-- Corner HUD Brackets -->
+  <path d="M 24 52 L 24 24 L 52 24" fill="none" stroke="#00f0ff" stroke-opacity="0.65" stroke-width="2" />
+  <path d="M 1148 24 L 1176 24 L 1176 52" fill="none" stroke="#00f0ff" stroke-opacity="0.65" stroke-width="2" />
+  <path d="M 24 348 L 24 376 L 52 376" fill="none" stroke="#ff4d8d" stroke-opacity="0.65" stroke-width="2" />
+  <path d="M 1148 376 L 1176 376 L 1176 348" fill="none" stroke="#ff4d8d" stroke-opacity="0.65" stroke-width="2" />
+
+  <!-- ULTRON Core Orb (Left) -->
+  <g transform="translate(245, 200)">
+    <circle r="155" fill="url(#coreHalo)" />
+
+    <!-- 6 Radial HUD Petals -->
+    <g stroke="#ff4d8d" stroke-opacity="0.65" stroke-width="1.4" fill="#ff3046" fill-opacity="0.09">
+      <polygon points="-16,-132 16,-132 9,-104 -9,-104" transform="rotate(0)" />
+      <polygon points="-16,-132 16,-132 9,-104 -9,-104" transform="rotate(60)" />
+      <polygon points="-16,-132 16,-132 9,-104 -9,-104" transform="rotate(120)" />
+      <polygon points="-16,-132 16,-132 9,-104 -9,-104" transform="rotate(180)" />
+      <polygon points="-16,-132 16,-132 9,-104 -9,-104" transform="rotate(240)" />
+      <polygon points="-16,-132 16,-132 9,-104 -9,-104" transform="rotate(300)" />
+    </g>
+
+    <!-- Concentric Precision Rings -->
+    <circle r="112" fill="none" stroke="#ff4d8d" stroke-opacity="0.78" stroke-width="2.4" stroke-dasharray="56 16 12 16" />
+    <circle r="100" fill="none" stroke="#ff3046" stroke-opacity="0.45" stroke-width="1.2" stroke-dasharray="4 6" />
+    <circle r="86" fill="none" stroke="#ff82af" stroke-opacity="0.8" stroke-width="2" stroke-dasharray="26 10 6 10" />
+    <circle r="72" fill="none" stroke="#00f0ff" stroke-opacity="0.55" stroke-width="1.4" stroke-dasharray="3 7" />
+    <circle r="56" fill="none" stroke="#ff3046" stroke-opacity="0.7" stroke-width="1.8" stroke-dasharray="18 8" />
+
+    <!-- Glowing Core Sphere -->
+    <circle r="38" fill="url(#coreOrb)" filter="url(#glow)" />
+    <circle r="20" fill="#ffffff" fill-opacity="0.22" />
+  </g>
+
+  <!-- Right Side Typography & Badges -->
+  <g transform="translate(460, 128)">
+    <!-- Status Pill -->
+    <rect x="0" y="-34" width="236" height="24" rx="12" fill="#ff3046" fill-opacity="0.14" stroke="#ff3046" stroke-opacity="0.45" />
+    <circle cx="16" cy="-22" r="4" fill="#00f0ff" />
+    <text x="28" y="-18" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11" font-weight="700" letter-spacing="1.6" fill="#f8eff2">SYSTEM ONLINE · v0.1.0</text>
+
+    <!-- Main Title -->
+    <text x="0" y="42" font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, sans-serif" font-size="78" font-weight="900" letter-spacing="14" fill="url(#titleGrad)" filter="url(#glow)">ULTRON</text>
+
+    <!-- Gradient Divider -->
+    <rect x="0" y="60" width="540" height="3" rx="1.5" fill="url(#accentLine)" />
+
+    <!-- Subtitle -->
+    <text x="0" y="92" font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, sans-serif" font-size="18" font-weight="600" letter-spacing="3.5" fill="#ffd6e4">AUTONOMOUS VOICE &amp; LINUX DESKTOP AI</text>
+
+    <!-- Description -->
+    <text x="0" y="124" font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, sans-serif" font-size="14" fill="#b89aa6">
+      Voice-first Electron + Next.js assistant with Ace-style OCR desktop control,
+    </text>
+    <text x="0" y="144" font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, sans-serif" font-size="14" fill="#b89aa6">
+      Playwright browser automation, ElevenLabs neural speech, and Google Workspace.
+    </text>
+
+    <!-- Tech Pills -->
+    <g transform="translate(0, 170)" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="600">
+      <rect x="0" y="0" width="112" height="26" rx="6" fill="#1b040c" stroke="#ff3046" stroke-opacity="0.5" />
+      <text x="56" y="17" text-anchor="middle" fill="#ff85b3">GEMINI 3.x</text>
+
+      <rect x="122" y="0" width="128" height="26" rx="6" fill="#1b040c" stroke="#ff4d8d" stroke-opacity="0.5" />
+      <text x="186" y="17" text-anchor="middle" fill="#ffd6e4">ELEVENLABS</text>
+
+      <rect x="260" y="0" width="124" height="26" rx="6" fill="#1b040c" stroke="#00f0ff" stroke-opacity="0.5" />
+      <text x="322" y="17" text-anchor="middle" fill="#7df9ff">ELECTRON HUD</text>
+
+      <rect x="394" y="0" width="126" height="26" rx="6" fill="#1b040c" stroke="#ff3046" stroke-opacity="0.5" />
+      <text x="457" y="17" text-anchor="middle" fill="#ff85b3">LINUX uinput</text>
+    </g>
+  </g>
+</svg>
