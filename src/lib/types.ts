@@ -15,6 +15,17 @@ export interface MemoryItem {
   updatedAt: string;
 }
 
+export interface AgentStep {
+  title: string;
+  status: "pending" | "in_progress" | "done" | "failed";
+}
+
+export interface ToolTraceItem {
+  name: string;
+  status: "running" | "done" | "error";
+  summary?: string;
+}
+
 export interface ChatMessage {
   id: string;
   role: "user" | "ultron";
@@ -26,6 +37,8 @@ export interface ChatMessage {
   sources?: { title: string; url: string }[];
   openUrl?: string;
   screenshotDataUrl?: string;
+  tools?: ToolTraceItem[];
+  steps?: AgentStep[];
 }
 
 export interface UltronTask {

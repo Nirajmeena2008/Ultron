@@ -180,6 +180,13 @@ app.whenReady().then(() => {
   app.quit();
 });
 
+for (const sig of ["SIGTERM", "SIGINT"]) {
+  process.on(sig, () => {
+    isQuitting = true;
+    app.quit();
+  });
+}
+
 app.on("before-quit", () => {
   isQuitting = true;
 });

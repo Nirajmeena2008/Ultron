@@ -1,10 +1,27 @@
 export type GeminiPart =
   | { text: string }
-  | { inlineData: { mimeType: string; data: string } };
+  | { inlineData: { mimeType: string; data: string } }
+  | { functionCall: { name: string; args?: Record<string, unknown> } }
+  | { functionResponse: { name: string; response: Record<string, unknown> } };
 
 export interface GeminiContent {
   role: "user" | "model";
   parts: GeminiPart[];
+}
+
+export interface GeminiFunctionDeclaration {
+  name: string;
+  description: string;
+  parameters: {
+    type: "OBJECT";
+    properties: Record<string, unknown>;
+    required?: string[];
+  };
+}
+
+export interface GeminiFunctionCall {
+  name: string;
+  args: Record<string, unknown>;
 }
 
 export interface GeminiOptions {
@@ -12,7 +29,10 @@ export interface GeminiOptions {
   systemInstruction?: string;
   responseMimeType?: "text/plain" | "application/json";
   useSearch?: boolean;
+  functionDeclarations?: GeminiFunctionDeclaration[];
   temperature?: number;
+  maxOutputTokens?: number;
+  timeoutMs?: number;
 }
 
 const GEMINI_MODELS = [
@@ -26,8 +46,16 @@ export async function callGemini({
   systemInstruction,
   responseMimeType,
   useSearch = false,
+  functionDeclarations,
   temperature = 0.7,
-}: GeminiOptions): Promise<{ text: string; groundingSources: { title: string; uri: string }[] }> {
+  maxOutputTokens,
+  timeoutMs = 12_000,
+}: GeminiOptions): Promise<{
+  text: string;
+  groundingSources: { title: string; uri: string }[];
+  functionCalls: GeminiFunctionCall[];
+  modelParts: GeminiPart[];
+}> {
   const apiKeys = [process.env.GEMINI_API_KEY, process.env.GEMINI_API_KEY_FALLBACK].filter(
     (k): k is string => Boolean(k?.trim())
   );
@@ -39,6 +67,7 @@ export async function callGemini({
     contents,
     generationConfig: {
       temperature,
+      ...(maxOutputTokens ? { maxOutputTokens } : {}),
       ...(responseMimeType ? { responseMimeType } : {}),
     },
   };
@@ -47,8 +76,13 @@ export async function callGemini({
     body.systemInstruction = { parts: [{ text: systemInstruction }] };
   }
 
-  if (useSearch) {
-    body.tools = [{ googleSearch: {} }];
+  const tools: Record<string, unknown>[] = [];
+  if (useSearch) tools.push({ googleSearch: {} });
+  if (functionDeclarations && functionDeclarations.length > 0) {
+    tools.push({ functionDeclarations });
+  }
+  if (tools.length > 0) {
+    body.tools = tools;
   }
 
   let res: Response | null = null;
@@ -64,7 +98,7 @@ export async function callGemini({
             "x-goog-api-key": apiKey,
           },
           body: JSON.stringify(body),
-          signal: AbortSignal.timeout(12_000),
+          signal: AbortSignal.timeout(timeoutMs),
         });
         if (res.ok) break outer;
         lastErr = `(${res.status}) ${await res.text()}`;
@@ -82,11 +116,20 @@ export async function callGemini({
 
   const data = await res.json();
   const candidate = data?.candidates?.[0];
-  const parts = candidate?.content?.parts ?? [];
+  const parts = (candidate?.content?.parts ?? []) as GeminiPart[];
   const text = parts
-    .map((p: { text?: string }) => p.text ?? "")
+    .map((p) => ("text" in p && typeof p.text === "string" ? p.text : ""))
     .join("")
     .trim();
+
+  const functionCalls: GeminiFunctionCall[] = parts
+    .filter((p): p is { functionCall: { name: string; args?: Record<string, unknown> } } =>
+      "functionCall" in p && Boolean(p.functionCall?.name)
+    )
+    .map((p) => ({
+      name: p.functionCall.name,
+      args: p.functionCall.args ?? {},
+    }));
 
   const chunks = candidate?.groundingMetadata?.groundingChunks ?? [];
   const groundingSources = chunks
@@ -96,5 +139,5 @@ export async function callGemini({
     )
     .slice(0, 5);
 
-  return { text, groundingSources };
+  return { text, groundingSources, functionCalls, modelParts: parts };
 }

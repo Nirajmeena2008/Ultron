@@ -7,25 +7,42 @@ import { promisify } from "util";
 
 const execFileAsync = promisify(execFile);
 
-const APP_ALIASES: Record<string, string> = {
-  firefox: "firefox",
-  browser: "firefox",
-  terminal: "konsole",
-  konsole: "konsole",
-  files: "dolphin",
-  dolphin: "dolphin",
-  vscode: "code",
-  "vs code": "code",
-  code: "code",
-  editor: "kate",
-  kate: "kate",
-  spotify: "spotify",
-  discord: "discord",
-  vlc: "vlc",
-  obsidian: "obsidian",
-  settings: "systemsettings",
-  calculator: "kcalc",
+const APP_ALIASES: Record<string, string[]> = {
+  firefox: ["firefox"],
+  chrome: ["google-chrome", "chromium", "chromium-browser"],
+  "google chrome": ["google-chrome", "chromium"],
+  chromium: ["chromium", "chromium-browser"],
+  brave: ["brave-browser", "brave"],
+  browser: ["firefox", "google-chrome", "chromium"],
+  terminal: ["konsole", "gnome-terminal", "kitty", "alacritty", "xterm"],
+  konsole: ["konsole"],
+  files: ["dolphin", "nautilus", "thunar", "pcmanfm"],
+  "file manager": ["dolphin", "nautilus", "thunar"],
+  dolphin: ["dolphin"],
+  vscode: ["code"],
+  "vs code": ["code"],
+  code: ["code"],
+  editor: ["kate", "gedit", "code"],
+  kate: ["kate"],
+  spotify: ["spotify"],
+  discord: ["discord"],
+  vlc: ["vlc"],
+  obsidian: ["obsidian"],
+  settings: ["systemsettings", "gnome-control-center"],
+  calculator: ["kcalc", "gnome-calculator"],
 };
+
+async function resolveExecutable(appQuery: string, env: NodeJS.ProcessEnv): Promise<string> {
+  const key = appQuery.trim().toLowerCase();
+  const candidates = APP_ALIASES[key] || [key.replace(/[^a-z0-9._-]/g, "")].filter(Boolean);
+  for (const bin of candidates) {
+    try {
+      await execFileAsync("which", [bin], { env, timeout: 1500 });
+      return bin;
+    } catch {}
+  }
+  throw new Error(`App "${appQuery}" is not installed or not in PATH.`);
+}
 
 function desktopEnv(): NodeJS.ProcessEnv {
   const uid = typeof process.getuid === "function" ? process.getuid() : 1000;
@@ -52,6 +69,7 @@ function desktopEnv(): NodeJS.ProcessEnv {
     DISPLAY: display || ":0",
     WAYLAND_DISPLAY: wayland || "wayland-1",
     XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR || `/run/user/${uid}`,
+    DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS || `unix:path=/run/user/${uid}/bus`,
   };
 }
 
@@ -190,16 +208,20 @@ export async function captureDesktopScreen(): Promise<string> {
 }
 
 export async function launchDesktopApp(appQuery: string): Promise<string> {
-  const key = appQuery.trim().toLowerCase();
-  const candidate = APP_ALIASES[key] || key.replace(/[^a-z0-9._-]/g, "");
-  if (!candidate) throw new Error(`Invalid app name: ${appQuery}`);
-
-  const child = spawn(/*turbopackIgnore: true*/ candidate, [], {
-    detached: true,
-    stdio: "ignore",
-    env: desktopEnv(),
+  const env = desktopEnv();
+  const candidate = await resolveExecutable(appQuery, env);
+  await new Promise<void>((resolve, reject) => {
+    const child = spawn(/*turbopackIgnore: true*/ candidate, [], {
+      detached: true,
+      stdio: "ignore",
+      env,
+    });
+    child.once("error", reject);
+    child.once("spawn", () => {
+      child.unref();
+      resolve();
+    });
   });
-  child.unref();
   return candidate;
 }
 
@@ -207,16 +229,23 @@ export async function closeDesktopApp(appQuery: string): Promise<{ closed: strin
   const key = appQuery.trim().toLowerCase();
   if (key === "ultron" || key === "yourself" || key === "self" || key === "this app") {
     // Allow HTTP response + goodbye TTS to flush before terminating Electron parent + server
+    const ppid = process.ppid;
     setTimeout(() => {
       try {
-        process.kill(process.ppid, "SIGTERM");
+        process.kill(ppid, "SIGTERM");
       } catch {}
-      process.exit(0);
-    }, 1800);
+      setTimeout(() => {
+        try {
+          process.kill(ppid, "SIGKILL");
+        } catch {}
+        process.exit(0);
+      }, 700);
+    }, 1500);
     return { closed: "ULTRON", selfQuit: true };
   }
 
-  const candidate = APP_ALIASES[key] || key.replace(/[^a-z0-9._-]/g, "");
+  const candidates = APP_ALIASES[key] || [key.replace(/[^a-z0-9._-]/g, "")].filter(Boolean);
+  const candidate = candidates[0];
   if (!candidate) throw new Error(`Invalid app name: ${appQuery}`);
 
   try {
@@ -320,26 +349,29 @@ export async function controlSystemSetting(
 
 export function scheduleSystemPower(action: "shutdown" | "restart" | "sleep"): string {
   const env = desktopEnv();
-  const cmd =
-    action === "restart" ? "reboot" : action === "sleep" ? "suspend" : "poweroff";
 
   setTimeout(() => {
-    execFileAsync("systemctl", [cmd], { env }).catch(() => {
-      if (action === "shutdown") {
-        execFileAsync("qdbus6", ["org.kde.Shutdown", "/Shutdown", "logoutAndShutdown"], { env }).catch(() => {});
-      } else if (action === "restart") {
-        execFileAsync("qdbus6", ["org.kde.Shutdown", "/Shutdown", "logoutAndReboot"], { env }).catch(() => {});
-      }
+    const script =
+      action === "restart"
+        ? "qdbus6 org.kde.Shutdown /Shutdown logoutAndReboot || systemctl reboot -i --no-block || loginctl reboot -i"
+        : action === "sleep"
+          ? "systemctl suspend -i --no-block || loginctl suspend -i || qdbus6 org.freedesktop.PowerManagement /org/freedesktop/PowerManagement Suspend"
+          : "qdbus6 org.kde.Shutdown /Shutdown logoutAndShutdown || systemctl poweroff -i --no-block || loginctl poweroff -i";
+    const child = spawn("bash", ["-c", script], {
+      detached: true,
+      stdio: "ignore",
+      env,
     });
-  }, 2500);
+    child.unref();
+  }, 2000);
 
-  if (action === "restart") return "Restarting your PC in 3 seconds, Boss.";
-  if (action === "sleep") return "Putting your PC to sleep in 3 seconds, Boss.";
-  return "Shutting down your PC in 3 seconds, Boss.";
+  if (action === "restart") return "Restarting your PC in 2 seconds, Boss.";
+  if (action === "sleep") return "Putting your PC to sleep in 2 seconds, Boss.";
+  return "Shutting down your PC in 2 seconds, Boss.";
 }
 
 export interface DesktopInputAction {
-  type: "type_text" | "press_key" | "click" | "double_click" | "right_click" | "move_mouse" | "scroll";
+  type: "type_text" | "press_key" | "click" | "double_click" | "right_click" | "move_mouse" | "scroll" | "type" | "key" | "move";
   text?: string;
   key?: string;
   x?: number;
@@ -380,9 +412,17 @@ function runUinput(payload: Record<string, unknown>): Promise<void> {
         if (msg.startsWith("ERR:")) reject(new Error(msg.slice(4)));
         else resolve();
       };
+      let stderrText = "";
+      const onStderr = (chunk: Buffer) => {
+        stderrText += chunk.toString();
+      };
       const onErr = (err: Error) => {
         cleanup();
         reject(err);
+      };
+      const onExit = (code: number | null) => {
+        cleanup();
+        reject(new Error(stderrText.trim() || `uinput daemon exited (${code ?? "unknown"})`));
       };
       const timer = setTimeout(() => {
         cleanup();
@@ -391,10 +431,14 @@ function runUinput(payload: Record<string, unknown>): Promise<void> {
       const cleanup = () => {
         clearTimeout(timer);
         proc.stdout?.off("data", onData);
+        proc.stderr?.off("data", onStderr);
         proc.off("error", onErr);
+        proc.off("exit", onExit);
       };
       proc.stdout?.on("data", onData);
+      proc.stderr?.on("data", onStderr);
       proc.on("error", onErr);
+      proc.on("exit", onExit);
       proc.stdin?.write(`${JSON.stringify(payload)}\n`);
     });
 
@@ -407,34 +451,46 @@ export async function runDesktopInput(
   action: DesktopInputAction,
   screenSize?: { width: number; height: number }
 ): Promise<string> {
-  const sizeFields = screenSize
-    ? { screenWidth: screenSize.width, screenHeight: screenSize.height }
-    : {};
-  if (action.type === "type_text" && action.text) {
+  const normalizedType =
+    action.type === "type"
+      ? "type_text"
+      : action.type === "key"
+        ? "press_key"
+        : action.type === "move"
+          ? "move_mouse"
+          : action.type;
+  // uinput daemon initializes virtual tablet at 1920x1080; scale coordinates if screenSize differs
+  const scaleX = screenSize?.width && screenSize.width !== 1920 ? 1920 / screenSize.width : 1;
+  const scaleY = screenSize?.height && screenSize.height !== 1080 ? 1080 / screenSize.height : 1;
+  const sx = typeof action.x === "number" ? Math.round(action.x * scaleX) : undefined;
+  const sy = typeof action.y === "number" ? Math.round(action.y * scaleY) : undefined;
+
+  if (normalizedType === "type_text" && action.text) {
     await runUinput({ type: "type_text", text: action.text });
     return `Typed "${action.text.slice(0, 40)}", Boss.`;
   }
-  if (action.type === "press_key" && action.key) {
+  if (normalizedType === "press_key" && action.key) {
     await runUinput({ type: "press_key", key: action.key });
     return `Pressed ${action.key}, Boss.`;
   }
-  if (action.type === "move_mouse" && typeof action.x === "number" && typeof action.y === "number") {
-    await runUinput({ type: "move_mouse", x: action.x, y: action.y, ...sizeFields });
-    return `Moved mouse to (${Math.round(action.x)}, ${Math.round(action.y)}), Boss.`;
+  if (normalizedType === "move_mouse" && typeof sx === "number" && typeof sy === "number") {
+    await runUinput({ type: "move_mouse", x: sx, y: sy });
+    return `Moved mouse to (${Math.round(action.x!)}, ${Math.round(action.y!)}), Boss.`;
   }
-  if (action.type === "click" && typeof action.x === "number" && typeof action.y === "number") {
-    await runUinput({ type: "click", x: action.x, y: action.y, ...sizeFields });
-    return `Clicked at (${Math.round(action.x)}, ${Math.round(action.y)}), Boss.`;
+  if (normalizedType === "click" && typeof sx === "number" && typeof sy === "number") {
+    await runUinput({ type: "click", x: sx, y: sy });
+    return `Clicked at (${Math.round(action.x!)}, ${Math.round(action.y!)}), Boss.`;
   }
-  if (action.type === "double_click" && typeof action.x === "number" && typeof action.y === "number") {
-    await runUinput({ type: "double_click", x: action.x, y: action.y, ...sizeFields });
-    return `Double-clicked at (${Math.round(action.x)}, ${Math.round(action.y)}), Boss.`;
+  if (normalizedType === "double_click" && typeof sx === "number" && typeof sy === "number") {
+    await runUinput({ type: "double_click", x: sx, y: sy });
+    return `Double-clicked at (${Math.round(action.x!)}, ${Math.round(action.y!)}), Boss.`;
   }
-  if (action.type === "right_click" && typeof action.x === "number" && typeof action.y === "number") {
-    await runUinput({ type: "right_click", x: action.x, y: action.y, ...sizeFields });
-    return `Right-clicked at (${Math.round(action.x)}, ${Math.round(action.y)}), Boss.`;
+  if (normalizedType === "right_click" && typeof sx === "number" && typeof sy === "number") {
+    await runUinput({ type: "right_click", x: sx, y: sy });
+    return `Right-clicked at (${Math.round(action.x!)}, ${Math.round(action.y!)}), Boss.`;
   }
-  if (action.type === "scroll") {
+  const action_type = normalizedType;
+  if (action_type === "scroll") {
     await runUinput({
       type: "scroll",
       direction: action.direction || "down",
@@ -454,7 +510,7 @@ export async function runDesktopSequence(steps: DesktopInputAction[]): Promise<s
   return `Executed ${results.length} input step${results.length === 1 ? "" : "s"}, Boss.`;
 }
 
-export async function runSafeShellCommand(command: string): Promise<string> {
+export async function runSafeShellCommand(command: string, cwd?: string): Promise<string> {
   const trimmed = command.trim();
   const blocked = /\b(rm\s+-rf\s+\/|mkfs|dd\s+if=|:\(\)\{|shutdown|reboot|poweroff)\b/i;
   if (!trimmed || blocked.test(trimmed)) {
@@ -462,7 +518,7 @@ export async function runSafeShellCommand(command: string): Promise<string> {
   }
   const { stdout, stderr } = await execFileAsync("bash", ["-lc", trimmed], {
     timeout: 10_000,
-    cwd: os.homedir(),
+    cwd: cwd?.trim() ? (cwd.startsWith("~/") ? path.join(os.homedir(), cwd.slice(2)) : cwd) : os.homedir(),
     env: desktopEnv(),
     maxBuffer: 256 * 1024,
   });

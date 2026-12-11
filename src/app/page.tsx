@@ -23,10 +23,27 @@ import {
   loadVoiceProfile,
   saveNoiseGate,
   saveVoiceProfile,
+  updateNoiseFloor,
   type NoiseGateLevel,
   type VoiceProfile,
 } from "@/lib/voiceFilter";
-import type { CalendarEventDraft, ChatMessage, MemoryCategory, MemoryItem, UltronTask } from "@/lib/types";
+import type { AgentStep, CalendarEventDraft, ChatMessage, MemoryCategory, MemoryItem, ToolTraceItem, UltronTask } from "@/lib/types";
+
+interface ChatStreamResponse {
+  ignored?: boolean;
+  heardText?: string;
+  reply?: string;
+  spokenReply?: string;
+  newMemories?: { category: MemoryCategory; content: string }[];
+  needsGoogleAuth?: boolean;
+  needsCalendarWriteScope?: boolean;
+  pendingEvent?: CalendarEventDraft;
+  sources?: { title: string; url: string }[];
+  openUrl?: string;
+  screenshotDataUrl?: string;
+  tools?: ToolTraceItem[];
+  steps?: AgentStep[];
+}
 
 export default function HomePage() {
   const [coreState, setCoreState] = useState<CoreState>("idle");
@@ -51,6 +68,12 @@ export default function HomePage() {
   const [voiceProfile, setVoiceProfile] = useState<VoiceProfile | null>(null);
   const [noiseGate, setNoiseGate] = useState<NoiseGateLevel>("medium");
   const [enrollingVoice, setEnrollingVoice] = useState(false);
+  const [liveFocus, setLiveFocus] = useState("");
+  const [liveSteps, setLiveSteps] = useState<AgentStep[]>([]);
+  const [liveTools, setLiveTools] = useState<ToolTraceItem[]>([]);
+  const [workspacePath, setWorkspacePath] = useState("");
+  const [autostartEnabled, setAutostartEnabled] = useState(false);
+  const [autostartBusy, setAutostartBusy] = useState(false);
 
   const mediaRecRef = useRef<MediaRecorder | null>(null);
   const micOpenRef = useRef(true);
@@ -58,6 +81,7 @@ export default function HomePage() {
   const coreStateRef = useRef<CoreState>("idle");
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
+  const followUpUntilRef = useRef<number>(0);
 
   useEffect(() => {
     coreStateRef.current = coreState;
@@ -77,10 +101,15 @@ export default function HomePage() {
       setTasks(loadTasks());
       setVoiceProfile(loadVoiceProfile());
       setNoiseGate(loadNoiseGate());
+      setWorkspacePath(localStorage.getItem("ultron_workspace") || "");
     });
     fetch("/api/auth/status")
       .then((r) => r.json())
       .then((d) => setGoogleStatus({ connected: Boolean(d.connected), hasCalendarWrite: Boolean(d.hasCalendarWrite) }))
+      .catch(() => {});
+    fetch("/api/autostart")
+      .then((r) => r.json())
+      .then((d) => setAutostartEnabled(Boolean(d.enabled)))
       .catch(() => {});
   }, []);
 
@@ -179,19 +208,41 @@ export default function HomePage() {
       const audio = new Audio(url);
       audioRef.current = audio;
 
-      // Animate core smoothly while speaking
-      const pulseTimer = setInterval(() => {
-        setAudioLevel(0.25 + Math.random() * 0.55);
-      }, 90);
+      let pulseTimer: ReturnType<typeof setInterval> | null = null;
+      let ttsCtx: AudioContext | null = null;
+      try {
+        ttsCtx = new AudioContext();
+        const src = ttsCtx.createMediaElementSource(audio);
+        const analyser = ttsCtx.createAnalyser();
+        analyser.fftSize = 256;
+        src.connect(analyser);
+        analyser.connect(ttsCtx.destination);
+        const buf = new Uint8Array(analyser.frequencyBinCount);
+        pulseTimer = setInterval(() => {
+          analyser.getByteTimeDomainData(buf);
+          let sum = 0;
+          for (let i = 0; i < buf.length; i++) {
+            const v = (buf[i] - 128) / 128;
+            sum += v * v;
+          }
+          setAudioLevel(Math.min(1, Math.sqrt(sum / buf.length) * 3.2));
+        }, 60);
+      } catch {
+        pulseTimer = setInterval(() => {
+          setAudioLevel(0.25 + Math.random() * 0.5);
+        }, 90);
+      }
 
       const cleanup = () => {
-        clearInterval(pulseTimer);
+        if (pulseTimer) clearInterval(pulseTimer);
+        ttsCtx?.close().catch(() => {});
         URL.revokeObjectURL(url);
         setAudioLevel(0);
       };
 
       audio.onended = () => {
         cleanup();
+        followUpUntilRef.current = Date.now() + 12_000;
         setCoreState("idle");
       };
       audio.onerror = () => {
@@ -236,6 +287,63 @@ export default function HomePage() {
     });
   }, [speakText]);
 
+  const readChatStream = useCallback(
+    async (
+      res: Response,
+      onHeard?: (heardText: string) => void
+    ): Promise<ChatStreamResponse> => {
+      const ctype = res.headers.get("content-type") || "";
+      if (!ctype.includes("text/event-stream") || !res.body) {
+        return (await res.json()) as ChatStreamResponse;
+      }
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      let finalPayload: ChatStreamResponse = {};
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const parts = buffer.split("\n\n");
+        buffer = parts.pop() ?? "";
+        for (const chunk of parts) {
+          const line = chunk.split("\n").find((l) => l.startsWith("data: "));
+          if (!line) continue;
+          const evt = JSON.parse(line.slice(6)) as Record<string, unknown>;
+          if (evt.type === "focus" && typeof evt.focus === "string") {
+            setLiveFocus(evt.focus);
+          } else if (evt.type === "steps" && Array.isArray(evt.steps)) {
+            setLiveSteps(evt.steps as AgentStep[]);
+          } else if (evt.type === "tool" && typeof evt.name === "string") {
+            const item: ToolTraceItem = {
+              name: evt.name,
+              status: (evt.status as ToolTraceItem["status"]) || "running",
+              summary: typeof evt.summary === "string" ? evt.summary : undefined,
+            };
+            setLiveTools((prev) => {
+              const idx = prev.findLastIndex((t) => t.name === item.name && t.status === "running");
+              if (idx >= 0 && item.status !== "running") {
+                const next = [...prev];
+                next[idx] = item;
+                return next;
+              }
+              return [...prev, item];
+            });
+          } else if (evt.type === "heard" && typeof evt.heardText === "string") {
+            onHeard?.(evt.heardText);
+          } else if (evt.type === "error") {
+            throw new Error(typeof evt.error === "string" ? evt.error : "Stream error");
+          } else if (evt.type === "final") {
+            finalPayload = evt as unknown as ChatStreamResponse;
+          }
+        }
+      }
+      return finalPayload;
+    },
+    []
+  );
+
   const sendMessage = useCallback(
     async (rawText: string) => {
       const text = rawText.trim();
@@ -249,11 +357,14 @@ export default function HomePage() {
       };
       setMessages((prev) => [...prev, userMsg]);
       setCoreState("thinking");
+      setLiveFocus("Thinking");
+      setLiveSteps([]);
+      setLiveTools([]);
       const activeTaskId = addTask(text.slice(0, 80), "running");
 
       try {
         const currentMemories = loadMemories();
-        const relevant = selectRelevantMemories(currentMemories, text, 25);
+        const relevant = selectRelevantMemories(currentMemories, text, 12);
         const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "Asia/Kolkata";
 
         const res = await fetch("/api/chat", {
@@ -261,13 +372,18 @@ export default function HomePage() {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             message: text,
-            history: messages.slice(-10).map((m) => ({ role: m.role, text: m.text })),
+            history: messages.slice(-6).map((m) => ({ role: m.role, text: m.text })),
             memories: relevant,
             timeZone,
+            workspacePath: workspacePath || undefined,
+            stream: true,
           }),
         });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || "Failed to reach Ultron");
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          throw new Error(err.error || "Failed to reach Ultron");
+        }
+        const data = await readChatStream(res);
 
         if (Array.isArray(data.newMemories) && data.newMemories.length > 0) {
           const updated = mergeNewMemories(currentMemories, data.newMemories);
@@ -297,7 +413,7 @@ export default function HomePage() {
         const ultronMsg: ChatMessage = {
           id: `${Date.now()}-a`,
           role: "ultron",
-          text: data.reply,
+          text: data.reply || "Done, Boss.",
           timestamp: new Date().toISOString(),
           needsGoogleAuth: data.needsGoogleAuth,
           needsCalendarWriteScope: data.needsCalendarWriteScope,
@@ -305,12 +421,17 @@ export default function HomePage() {
           sources: data.sources,
           openUrl: data.openUrl,
           screenshotDataUrl: data.screenshotDataUrl,
+          tools: data.tools,
+          steps: data.steps,
         };
+        setLiveFocus("");
+        setLiveSteps([]);
+        setLiveTools([]);
         setMessages((prev) => [...prev, ultronMsg]);
         if (data.openUrl) {
           window.open(data.openUrl, "_blank", "noopener,noreferrer");
         }
-        await speakText(data.spokenReply || data.reply);
+        void speakText(data.spokenReply || data.reply || "Done, Boss.");
       } catch (err) {
         if (activeTaskId) {
           updateTasks((prev) =>
@@ -318,6 +439,9 @@ export default function HomePage() {
           );
         }
         const msg = err instanceof Error ? err.message : "System error";
+        setLiveFocus("");
+        setLiveSteps([]);
+        setLiveTools([]);
         setMessages((prev) => [
           ...prev,
           { id: `${Date.now()}-e`, role: "ultron", text: `Error: ${msg}`, timestamp: new Date().toISOString() },
@@ -325,12 +449,17 @@ export default function HomePage() {
         setCoreState("idle");
       }
     },
-    [messages, speakText]
+    [messages, readChatStream, speakText, workspacePath]
   );
 
   const sendAudio = useCallback(
     async (blob: Blob, mimeType: string, requireWakeWord: boolean) => {
+      const effectiveWakeWord = requireWakeWord && Date.now() > followUpUntilRef.current;
       setCoreState("thinking");
+      setLiveFocus("Listening to voice input");
+      setLiveSteps([]);
+      setLiveTools([]);
+      let addedUserMsg = false;
       try {
         const arrBuf = await blob.arrayBuffer();
         const bytes = new Uint8Array(arrBuf);
@@ -347,16 +476,28 @@ export default function HomePage() {
           body: JSON.stringify({
             audioBase64,
             mimeType,
-            requireWakeWord,
+            requireWakeWord: effectiveWakeWord,
             voiceProfilePitchHz: voiceProfile?.pitchHz,
-            history: messages.slice(-10).map((m) => ({ role: m.role, text: m.text })),
-            memories: currentMemories.slice(0, 25),
+            history: messages.slice(-6).map((m) => ({ role: m.role, text: m.text })),
+            memories: currentMemories.slice(0, 12),
             timeZone,
+            workspacePath: workspacePath || undefined,
+            stream: true,
           }),
         });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || "Failed to reach Ultron");
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          throw new Error(err.error || "Failed to reach Ultron");
+        }
+        const data = await readChatStream(res, (heard) => {
+          addedUserMsg = true;
+          setMessages((prev) => [
+            ...prev,
+            { id: `${Date.now()}-u`, role: "user", text: heard, timestamp: new Date().toISOString() },
+          ]);
+        });
         if (data.ignored) {
+          setLiveFocus("");
           setCoreState("idle");
           return;
         }
@@ -378,7 +519,7 @@ export default function HomePage() {
         const ultronMsg: ChatMessage = {
           id: `${Date.now()}-a`,
           role: "ultron",
-          text: data.reply,
+          text: data.reply || "Done, Boss.",
           timestamp: new Date().toISOString(),
           needsGoogleAuth: data.needsGoogleAuth,
           needsCalendarWriteScope: data.needsCalendarWriteScope,
@@ -386,18 +527,26 @@ export default function HomePage() {
           sources: data.sources,
           openUrl: data.openUrl,
           screenshotDataUrl: data.screenshotDataUrl,
+          tools: data.tools,
+          steps: data.steps,
         };
-        setMessages((prev) => [...prev, userMsg, ultronMsg]);
+        setLiveFocus("");
+        setLiveSteps([]);
+        setLiveTools([]);
+        setMessages((prev) => (addedUserMsg ? [...prev, ultronMsg] : [...prev, userMsg, ultronMsg]));
         if (data.openUrl) {
           window.open(data.openUrl, "_blank", "noopener,noreferrer");
         }
-        await speakText(data.spokenReply || data.reply);
+        void speakText(data.spokenReply || data.reply || "Done, Boss.");
       } catch (err) {
+        setLiveFocus("");
+        setLiveSteps([]);
+        setLiveTools([]);
         setVoiceError(err instanceof Error ? err.message : "Voice request failed");
         setCoreState("idle");
       }
     },
-    [messages, speakText]
+    [messages, readChatStream, speakText, voiceProfile?.pitchHz, workspacePath]
   );
 
   // Persistent always-open mic stream with live voice barge-in + manual close/open
@@ -421,7 +570,7 @@ export default function HomePage() {
             ...(aecMic ? { deviceId: { exact: aecMic.deviceId } } : {}),
             echoCancellation: true,
             noiseSuppression: true,
-            autoGainControl: true,
+            autoGainControl: false,
           },
         });
         if (cancelled) {
@@ -430,25 +579,32 @@ export default function HomePage() {
         }
 
         filtered = createFilteredMicStream(rawStream);
+        filtered.setGateOpen(false);
         const mimeType = MediaRecorder.isTypeSupported("audio/webm") ? "audio/webm" : "audio/mp4";
         const data = new Uint8Array(filtered.analyser.fftSize);
+        const freqData = new Uint8Array(filtered.analyser.frequencyBinCount);
+        const noiseFloor = new Float32Array(filtered.analyser.frequencyBinCount);
         const gateThreshold = NOISE_GATE_THRESHOLDS[noiseGate];
 
         let chunks: BlobPart[] = [];
         let pitchSamples: number[] = [];
+        let centroidSamples: number[] = [];
         let silenceStart = 0;
         let segmentStart = 0;
         let recording = false;
         let bargeInHits = 0;
+        let speechHits = 0;
         let ambientRms = gateThreshold * 0.5;
 
         const startSegment = () => {
           if (!filtered || recording || cancelled) return;
           chunks = [];
           pitchSamples = [];
+          centroidSamples = [];
           silenceStart = 0;
           segmentStart = Date.now();
           recording = true;
+          filtered.setGateOpen(true);
 
           // Voice barge-in: interrupt ULTRON immediately if speaking
           if (coreStateRef.current === "speaking") {
@@ -457,8 +613,12 @@ export default function HomePage() {
           setCoreState("listening");
           setInterimSpeech("Listening...");
 
-          // Record rawStream directly (hardware NS/EC/AGC enabled) for reliable WebM output in Electron
-          const rec = new MediaRecorder(rawStream!, { mimeType });
+          let rec: MediaRecorder;
+          try {
+            rec = new MediaRecorder(filtered.filteredStream, { mimeType });
+          } catch {
+            rec = new MediaRecorder(rawStream!, { mimeType });
+          }
           activeRecorder = rec;
           mediaRecRef.current = rec;
           rec.ondataavailable = (e) => {
@@ -466,6 +626,7 @@ export default function HomePage() {
           };
           rec.onstop = () => {
             recording = false;
+            filtered?.setGateOpen(false);
             activeRecorder = null;
             mediaRecRef.current = null;
             setInterimSpeech("");
@@ -477,7 +638,7 @@ export default function HomePage() {
               if (coreStateRef.current === "listening") setCoreState("idle");
               return;
             }
-            if (voiceProfile && !isVoiceMatch(pitchSamples, voiceProfile)) {
+            if (voiceProfile && !isVoiceMatch(pitchSamples, voiceProfile, centroidSamples)) {
               setInterimSpeech("Ignored non-Boss voice");
               setTimeout(() => setInterimSpeech(""), 1200);
               if (coreStateRef.current === "listening") setCoreState("idle");
@@ -495,13 +656,20 @@ export default function HomePage() {
             return;
           }
           filtered.analyser.getByteTimeDomainData(data);
-          const { rms, pitchHz } = analyzeVoiceFrame(data, filtered.ctx.sampleRate);
+          filtered.analyser.getByteFrequencyData(freqData);
+          const { rms, pitchHz, centroidHz, isSpeech } = analyzeVoiceFrame(
+            data,
+            filtered.ctx.sampleRate,
+            freqData,
+            noiseFloor
+          );
           const now = Date.now();
 
-          // Adapt to steady background/system audio floor so speaker bleed does not trigger ULTRON
+          // Adapt to steady background/system audio floor so speaker bleed/fans do not trigger ULTRON
           const isSpeaking = coreStateRef.current === "speaking";
           if (!recording && !isSpeaking && rms < gateThreshold * 2.5) {
             ambientRms = ambientRms * 0.92 + rms * 0.08;
+            updateNoiseFloor(noiseFloor, freqData, 0.08);
           }
           const adaptiveGate = Math.max(gateThreshold, ambientRms * 1.85);
           const triggerLevel = isSpeaking ? Math.max(8.5, adaptiveGate * 3.2) : adaptiveGate;
@@ -509,27 +677,34 @@ export default function HomePage() {
           if (rms > triggerLevel) {
             if (!recording && coreStateRef.current !== "thinking") {
               if (isSpeaking) {
-                if (pitchHz) bargeInHits++;
+                const speakerOk =
+                  !voiceProfile ||
+                  (pitchHz !== null && Math.abs(pitchHz - voiceProfile.pitchHz) <= voiceProfile.toleranceHz);
+                if (isSpeech && speakerOk) bargeInHits++;
                 if (bargeInHits >= 3) {
                   bargeInHits = 0;
                   startSegment();
                 }
-              } else if (pitchHz || rms > adaptiveGate * 1.6) {
-                // Start on first speech frame (voiced or loud consonant) so opening words aren't skipped;
-                // rec.onstop drops any clip with 0 voiced frames before calling Gemini.
-                bargeInHits = 0;
-                startSegment();
+              } else if (isSpeech || rms > adaptiveGate * 2.2) {
+                speechHits++;
+                if (speechHits >= 2) {
+                  speechHits = 0;
+                  bargeInHits = 0;
+                  startSegment();
+                }
               }
             }
             if (recording) {
               silenceStart = 0;
               if (pitchHz) pitchSamples.push(pitchHz);
+              if (centroidHz && isSpeech) centroidSamples.push(centroidHz);
               if (now - segmentStart > 8000) {
                 activeRecorder?.stop();
               }
             }
           } else {
             bargeInHits = 0;
+            speechHits = 0;
             if (recording) {
               if (!silenceStart) silenceStart = now;
               else if (now - silenceStart > 550) {
@@ -582,12 +757,22 @@ export default function HomePage() {
       });
       const filtered = createFilteredMicStream(rawStream);
       const data = new Uint8Array(filtered.analyser.fftSize);
+      const freqData = new Uint8Array(filtered.analyser.frequencyBinCount);
       const samples: number[] = [];
+      const centroids: number[] = [];
 
       const timer = setInterval(() => {
         filtered.analyser.getByteTimeDomainData(data);
-        const { rms, pitchHz } = analyzeVoiceFrame(data, filtered.ctx.sampleRate);
-        if (rms > 2.0 && pitchHz) samples.push(pitchHz);
+        filtered.analyser.getByteFrequencyData(freqData);
+        const { rms, pitchHz, centroidHz, isSpeech } = analyzeVoiceFrame(
+          data,
+          filtered.ctx.sampleRate,
+          freqData
+        );
+        if (rms > 2.0 && pitchHz && isSpeech) {
+          samples.push(pitchHz);
+          if (centroidHz) centroids.push(centroidHz);
+        }
       }, 70);
 
       await new Promise((r) => setTimeout(r, 3200));
@@ -601,9 +786,18 @@ export default function HomePage() {
       } else {
         samples.sort((a, b) => a - b);
         const median = samples[Math.floor(samples.length / 2)];
+        let centroidHz: number | undefined;
+        let centroidToleranceHz: number | undefined;
+        if (centroids.length >= 3) {
+          centroids.sort((a, b) => a - b);
+          centroidHz = centroids[Math.floor(centroids.length / 2)];
+          centroidToleranceHz = Math.max(320, Math.round(centroidHz * 0.32));
+        }
         const profile: VoiceProfile = {
           pitchHz: median,
           toleranceHz: Math.max(38, Math.round(median * 0.28)),
+          centroidHz,
+          centroidToleranceHz,
           enrolledAt: new Date().toISOString(),
         };
         saveVoiceProfile(profile);
@@ -613,6 +807,24 @@ export default function HomePage() {
       setVoiceError(err instanceof Error ? err.message : "Voice lock failed.");
     } finally {
       setEnrollingVoice(false);
+    }
+  }
+
+  async function toggleAutostart() {
+    if (autostartBusy) return;
+    setAutostartBusy(true);
+    try {
+      const res = await fetch("/api/autostart", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled: !autostartEnabled }),
+      });
+      const data = (await res.json()) as { enabled?: boolean };
+      if (res.ok && typeof data.enabled === "boolean") {
+        setAutostartEnabled(data.enabled);
+      }
+    } finally {
+      setAutostartBusy(false);
     }
   }
 
@@ -963,6 +1175,53 @@ export default function HomePage() {
               </p>
             )}
 
+            {(liveFocus || liveSteps.length > 0 || liveTools.length > 0) && (
+              <div className="w-full max-w-md hud-panel rounded-xl p-2.5 space-y-2 border border-cyan-400/35">
+                {liveFocus && (
+                  <div className="flex items-center gap-2 text-[11px] font-mono text-cyan-300">
+                    <span className="w-2 h-2 rounded-full bg-cyan-400 animate-ping" />
+                    <span className="truncate">{liveFocus}...</span>
+                  </div>
+                )}
+                {liveSteps.length > 0 && (
+                  <div className="space-y-1">
+                    {liveSteps.map((st, idx) => (
+                      <div key={idx} className="flex items-center gap-2 text-[11px] font-mono text-zinc-200">
+                        <span className={
+                          st.status === "done" ? "text-emerald-400" :
+                          st.status === "in_progress" ? "text-cyan-300 animate-pulse" :
+                          st.status === "failed" ? "text-[#ff3046]" : "text-zinc-500"
+                        }>
+                          {st.status === "done" ? "✓" : st.status === "in_progress" ? "●" : st.status === "failed" ? "✕" : "○"}
+                        </span>
+                        <span className={st.status === "done" ? "line-through text-zinc-400 truncate" : "truncate"}>
+                          {st.title}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                {liveTools.length > 0 && (
+                  <div className="flex flex-wrap gap-1">
+                    {liveTools.map((t, idx) => (
+                      <span
+                        key={idx}
+                        className={`text-[10px] font-mono px-2 py-0.5 rounded border ${
+                          t.status === "done"
+                            ? "border-emerald-400/35 bg-emerald-500/10 text-emerald-300"
+                            : t.status === "error"
+                              ? "border-[#ff3046]/50 bg-[#ff3046]/15 text-[#ff8cb5]"
+                              : "border-cyan-400/45 bg-cyan-500/10 text-cyan-300 animate-pulse"
+                        }`}
+                      >
+                        {t.status === "done" ? "✓" : t.status === "error" ? "✕" : "⟳"} {t.name}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
             <div className="flex items-center gap-3">
               <button
                 onClick={toggleMicOpen}
@@ -1079,6 +1338,23 @@ export default function HomePage() {
                     <span className="block text-[10px] font-mono uppercase tracking-wider mb-0.5 text-[#ff8cb5]">
                       {m.role === "user" ? "BOSS" : "ULTRON"}
                     </span>
+                    {m.tools && m.tools.length > 0 && (
+                      <div className="mb-1.5 flex flex-wrap gap-1">
+                        {m.tools.map((t, idx) => (
+                          <span
+                            key={idx}
+                            title={t.summary || t.name}
+                            className={`text-[9px] font-mono px-1.5 py-0.5 rounded border ${
+                              t.status === "error"
+                                ? "border-[#ff3046]/40 text-[#ff8cb5] bg-[#ff3046]/10"
+                                : "border-cyan-400/30 text-cyan-300 bg-cyan-500/10"
+                            }`}
+                          >
+                            {t.status === "error" ? "✕" : "✓"} {t.name}
+                          </span>
+                        ))}
+                      </div>
+                    )}
                     {m.text}
                     {m.screenshotDataUrl && (
                       <img
@@ -1205,6 +1481,33 @@ export default function HomePage() {
               ACTIVE SUBSYSTEMS
             </span>
             <div className="space-y-1.5 text-[11px] font-mono">
+              <button
+                type="button"
+                onClick={toggleAutostart}
+                disabled={autostartBusy}
+                className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded border transition ${
+                  autostartEnabled
+                    ? "bg-emerald-500/10 border-emerald-400/45 text-emerald-300"
+                    : "bg-black/60 border-[#ff3046]/25 text-zinc-300 hover:border-[#ff4d8d]"
+                }`}
+              >
+                <span>START ON BOOT</span>
+                <span className={autostartEnabled ? "text-emerald-400" : "text-zinc-500"}>
+                  {autostartBusy ? "..." : autostartEnabled ? "● ON" : "○ OFF"}
+                </span>
+              </button>
+              <div className="px-2.5 py-1.5 rounded bg-black/60 border border-[#ff3046]/20 space-y-1">
+                <span className="text-[9px] text-[#ff8cb5] block">ACTIVE WORKSPACE</span>
+                <input
+                  value={workspacePath}
+                  onChange={(e) => {
+                    setWorkspacePath(e.target.value);
+                    localStorage.setItem("ultron_workspace", e.target.value);
+                  }}
+                  placeholder="~/ULTRON (optional)"
+                  className="w-full bg-zinc-950 border border-[#ff3046]/30 focus:border-cyan-400/60 outline-none rounded px-2 py-1 text-[10px] text-zinc-200"
+                />
+              </div>
               {[
                 { name: "BRAIN // GEMINI", ok: true },
                 { name: "VOICE // CHARLIE", ok: true },
